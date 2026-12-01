@@ -92,9 +92,9 @@ Archivos principales:
 ## Firmware
 
 - **Placa:** ESP32-S3 SuperMini
-- **Herramientas:** Arduino IDE `[versión]` con el paquete de placas ESP32 de Espressif `[versión]`
+- **Herramientas:** Arduino IDE con el paquete de placas ESP32 de Espressif
 - **Dependencias:** librería **U8g2** (Gestor de bibliotecas). `Wire` viene incluida.
-- **Configuración:** placa `[por ejemplo, ESP32S3 Dev Module con "USB CDC On Boot" habilitado]`. Pantalla OLED de 128×64 por I2C. Monitor serial a 115200 baudios (opcional).
+- **Configuración:** placa ESP32S3 Dev Module. Pantalla OLED de 128×64 por I2C. Monitor serial a 115200 baudios (opcional).
 - **Compilar y cargar:**
   1. Abrir `firmware/codigo_fotometro/codigo_fotometro.ino` en el Arduino IDE.
   2. Instalar la librería U8g2.
