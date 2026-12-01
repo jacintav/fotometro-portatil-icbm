@@ -2,6 +2,10 @@
 //  FOTOMETRO PORTATIL - Grupo 8, Electronica Biomedica UDD
 //  ESP32-S3 SuperMini + TEMT6000 + LED verde + OLED SH1106 (U8g2)
 //  La S3 se conecta a la PCB con cables (ver tabla de conexiones)
+//
+//  Boton 1 (SW1) = CALIBRAR blanco (con agua clara)
+//  Boton 2 (SW2) = PLAY / PAUSA: inicia las mediciones, las pausa
+//                  mostrando el promedio total, y las reanuda
 // =====================================================================
 #include <Arduino.h>
 #include <Wire.h>
@@ -11,8 +15,8 @@
 // ---------- 1. Pines de la ESP32-S3 ----------
 const int PIN_LED      = 5;    // LED verde          -> J1 pin 4
 const int PIN_SENSOR   = 1;    // SIG del TEMT6000   -> J1 pin 6 (ADC1)
-const int PIN_BOTON1   = 6;    // SW1 - MEDIR        -> J2 pin 1
-const int PIN_BOTON2   = 7;    // SW2 - DETENER      -> J2 pin 2
+const int PIN_BOTON1   = 6;    // SW1 - CALIBRAR     -> J2 pin 1
+const int PIN_BOTON2   = 7;    // SW2 - PLAY/PAUSA   -> J2 pin 2
 const int PIN_SDA      = 8;    // OLED SDA           -> J2 pin 4
 const int PIN_SCL      = 9;    // OLED SCL           -> J2 pin 5
 
@@ -25,9 +29,8 @@ const int NUM_LECTURAS          = 300;    // lecturas que se promedian en la cal
 const int TIEMPO_LED_MS         = 300;    // espera para que el LED se estabilice
 const int MIN_DIFERENCIA        = 5;      // diferencia minima blanco - oscuro (si no, hay un problema)
 const int LIMITE_SATURACION     = 3500;   // cerca de este valor el ADC ya no es lineal
-const int PANTALLA_OFF_MS       = 1500;   // tiempo con la pantalla apagada al detener
-const int RESULTADO_MS          = 6000;   // tiempo que se muestra el promedio total al detener
 const unsigned long INTERVALO_PROMEDIO_MS = 5000;   // duracion de cada medicion
+const int MAX_GUARDADAS         = 30;     // mediciones que se listan por serial al pausar
 
 // ---------- 4. Variables ----------
 float lecturaOscuro = 0;    // LED apagado (luz residual de la caja)
@@ -35,9 +38,10 @@ float lecturaBlanco = 0;    // LED encendido con la cubeta de blanco (100 %)
 float transmitancia = 0;    // promedio de la ultima medicion completa, en %
 
 // Estados del equipo
-const int ESPERANDO         = 0;   // espera que se presione el boton 1
-const int ESPERANDO_MUESTRA = 1;   // blanco listo, espera que pongan la muestra
-const int MIDIENDO          = 2;   // LED encendido, midiendo la muestra
+const int ESPERANDO         = 0;   // sin calibrar: el boton 1 calibra el blanco
+const int ESPERANDO_MUESTRA = 1;   // blanco listo: boton 2 = PLAY, boton 1 = recalibrar
+const int MIDIENDO          = 2;   // midiendo: boton 2 = PAUSA
+const int PAUSA             = 3;   // en pausa: boton 2 = PLAY, boton 1 = recalibrar
 int estado = ESPERANDO;
 
 // Ventana de promedio (modo MIDIENDO)
@@ -45,11 +49,13 @@ long          sumaVentana    = 0;      // suma de las lecturas de la ventana act
 long          cuentaVentana  = 0;      // cuantas lecturas lleva la ventana
 unsigned long inicioVentana  = 0;      // cuando empezo la ventana actual
 int           segMostrados   = -1;     // ultimo contador de segundos dibujado
-int           pulsosDetener  = 0;      // lecturas seguidas con DETENER apretado
+int           pulsosBoton2   = 0;      // lecturas seguidas con el boton 2 apretado
 
-// Registro de mediciones de la sesion
-int   numMediciones   = 0;     // mediciones completas (de 5 s) hasta ahora
-float sumaPromedios   = 0;     // suma de los promedios (T en %) de cada medicion
+// Registro de la muestra actual
+int   numMuestra      = 0;             // muestras terminadas (se cuenta al pausar)
+int   numMediciones   = 0;             // mediciones completas (de 5 s) de la muestra actual
+float sumaPromedios   = 0;             // suma de los promedios (T en %) de cada medicion
+float tMediciones[MAX_GUARDADAS];      // T de cada medicion (para listarlas por serial)
 
 
 // =====================================================================
@@ -92,7 +98,7 @@ void mostrarTexto(const char* linea1, const char* linea2, const char* linea3) {
   u8g2.sendBuffer();
 }
 
-// Pantalla de medicion: numero de medicion, su promedio y segundos para la siguiente
+// Pantalla de medicion: muestra, numero de medicion, su promedio y segundos para la siguiente
 void mostrarMedicion(int segRestantes) {
   char arriba[24];
   char numero[16];
@@ -102,27 +108,27 @@ void mostrarMedicion(int segRestantes) {
   u8g2.setFont(u8g2_font_6x10_tf);
 
   if (numMediciones > 0) {
-    snprintf(arriba, sizeof(arriba), "Medicion %d:", numMediciones);
+    snprintf(arriba, sizeof(arriba), "Muestra %d  Med %d:", numMuestra + 1, numMediciones);
     u8g2.drawStr(0, 10, arriba);
     sprintf(numero, "%.1f %%", transmitancia);
     u8g2.setFont(u8g2_font_logisoso20_tf);
     u8g2.drawStr(0, 38, numero);
   } else {
-    u8g2.drawStr(0, 10, "Medicion 1:");
+    snprintf(arriba, sizeof(arriba), "Muestra %d  Med 1:", numMuestra + 1);
+    u8g2.drawStr(0, 10, arriba);
     u8g2.drawStr(0, 32, "Promediando...");
   }
 
   u8g2.setFont(u8g2_font_6x10_tf);
-  snprintf(abajo, sizeof(abajo), "Medicion %d en %ds", numMediciones + 1, segRestantes);
+  snprintf(abajo, sizeof(abajo), "Med %d en %ds", numMediciones + 1, segRestantes);
   u8g2.drawStr(0, 50, abajo);
-  u8g2.drawStr(0, 62, "DETENER = boton 2");
+  u8g2.drawStr(0, 62, "PAUSA = boton 2");
   u8g2.sendBuffer();
 }
 
-// Detiene la medicion: muestra el promedio total, apaga la pantalla y vuelve al inicio
-void detenerMedicion() {
-  digitalWrite(PIN_LED, LOW);
-
+// Pausa: muestra el promedio total de la muestra (promedio de los promedios).
+// El LED queda encendido para mantener el mismo estado termico al reanudar.
+void pausarMedicion() {
   // espera a que se suelte el boton (maximo 1,5 s)
   unsigned long inicio = millis();
   while (digitalRead(PIN_BOTON2) == LOW && millis() - inicio < 1500) {
@@ -130,45 +136,54 @@ void detenerMedicion() {
   }
 
   Serial.println("------------------------------");
-  Serial.println("Medicion detenida (boton DETENER)");
 
-  // promedio total = promedio de los promedios de cada medicion
   if (numMediciones > 0) {
+    numMuestra++;
     float promedioTotal = sumaPromedios / numMediciones;
+    char arriba[24];
     char numero[16];
     char abajo[24];
 
+    // lista las mediciones para rellenar la tabla (T1, T2, T3...)
+    Serial.print("MUESTRA ");  Serial.print(numMuestra);
+    Serial.print(" - PAUSA. Mediciones: ");
+    int mostrar = numMediciones;
+    if (mostrar > MAX_GUARDADAS) mostrar = MAX_GUARDADAS;
+    for (int i = 0; i < mostrar; i++) {
+      Serial.print("T");  Serial.print(i + 1);
+      Serial.print("=");  Serial.print(tMediciones[i], 1);
+      Serial.print("  ");
+    }
+    Serial.println();
+
     Serial.print("PROMEDIO TOTAL de ");  Serial.print(numMediciones);
     Serial.print(" mediciones: T = ");   Serial.print(promedioTotal, 1);
-    Serial.println(" %");
+    Serial.print(" %");
+    if (promedioTotal > 0) {
+      Serial.print("  |  A = ");
+      Serial.print(-log10(promedioTotal / 100.0), 3);
+    }
+    Serial.println();
 
+    snprintf(arriba, sizeof(arriba), "PAUSA  Muestra %d", numMuestra);
     sprintf(numero, "%.1f %%", promedioTotal);
-    snprintf(abajo, sizeof(abajo), "de %d mediciones", numMediciones);
+    snprintf(abajo, sizeof(abajo), "prom de %d medic.", numMediciones);
 
     u8g2.clearBuffer();
     u8g2.setFont(u8g2_font_6x10_tf);
-    u8g2.drawStr(0, 10, "PROMEDIO TOTAL:");
+    u8g2.drawStr(0, 10, arriba);
     u8g2.setFont(u8g2_font_logisoso20_tf);
     u8g2.drawStr(0, 38, numero);
     u8g2.setFont(u8g2_font_6x10_tf);
-    u8g2.drawStr(0, 56, abajo);
+    u8g2.drawStr(0, 50, abajo);
+    u8g2.drawStr(0, 62, "PLAY=btn2 CAL=btn1");
     u8g2.sendBuffer();
   } else {
-    Serial.println("Sin mediciones completas (se detuvo antes de 5 s)");
-    mostrarTexto("Sin mediciones", "completas", "(menos de 5 s)");
+    Serial.println("PAUSA: sin mediciones completas (menos de 5 s)");
+    mostrarTexto("PAUSA", "Sin mediciones", "PLAY=btn2 CAL=btn1");
   }
-  delay(RESULTADO_MS);
 
-  // apaga la pantalla un momento
-  u8g2.clearBuffer();
-  u8g2.sendBuffer();
-  u8g2.setPowerSave(1);
-  delay(PANTALLA_OFF_MS);
-
-  // la enciende y vuelve al mensaje inicial
-  u8g2.setPowerSave(0);
-  mostrarTexto("FOTOMETRO PORTATIL", "Ponga el blanco", "y presione MEDIR");
-  estado = ESPERANDO;
+  estado = PAUSA;
 }
 
 
@@ -176,7 +191,7 @@ void detenerMedicion() {
 //  ETAPAS DEL PROCESO
 // =====================================================================
 
-// Paso A: calibracion de blanco (con la cubeta de blanco puesta y la caja cerrada)
+// Paso A: calibracion de blanco (con agua clara en la cubeta y la caja cerrada)
 void calibrarBlanco() {
   char texto[24];
 
@@ -206,35 +221,38 @@ void calibrarBlanco() {
   if (lecturaOscuro >= LIMITE_SATURACION) {
     Serial.println("ERROR: sensor saturado SIN el LED (entra luz ambiente)");
     snprintf(texto, sizeof(texto), "O:%d B:%d", (int)lecturaOscuro, (int)lecturaBlanco);
-    mostrarTexto("ERROR: entra luz", texto, "MEDIR = reintentar");
+    mostrarTexto("ERROR: entra luz", texto, "CAL = reintentar");
     estado = ESPERANDO;
     return;
   }
   if (senalLed < MIN_DIFERENCIA) {
     Serial.println("ERROR: llega muy poca luz del LED al sensor");
     snprintf(texto, sizeof(texto), "O:%d B:%d", (int)lecturaOscuro, (int)lecturaBlanco);
-    mostrarTexto("ERROR: poca luz LED", texto, "MEDIR = reintentar");
+    mostrarTexto("ERROR: poca luz LED", texto, "CAL = reintentar");
     estado = ESPERANDO;
     return;
   }
   if (lecturaBlanco >= LIMITE_SATURACION) {
     Serial.println("AVISO: sensor saturado");
     snprintf(texto, sizeof(texto), "O:%d B:%d", (int)lecturaOscuro, (int)lecturaBlanco);
-    mostrarTexto("AVISO: saturado", texto, "MEDIR = reintentar");
+    mostrarTexto("AVISO: saturado", texto, "CAL = reintentar");
     estado = ESPERANDO;
     return;
   }
 
-  // A4. Calibracion lista
+  // A4. Calibracion lista: la numeracion de muestras parte de cero
+  numMuestra = 0;
   Serial.println("Calibracion lista");
-  mostrarTexto("Blanco listo!", "Ponga la muestra", "y presione MEDIR");
+  mostrarTexto("Blanco listo!", "Ponga la muestra", "y presione PLAY (btn2)");
   estado = ESPERANDO_MUESTRA;
 }
 
-// Paso B: inicia la sesion de medicion (reinicia contadores y ventana)
+// Paso B: inicia (o reanuda) las mediciones con una muestra nueva
 void iniciarMedicion() {
   Serial.println("==============================");
-  Serial.println("MIDIENDO MUESTRA (una medicion cada 5 s)");
+  Serial.print("MIDIENDO MUESTRA ");
+  Serial.print(numMuestra + 1);
+  Serial.println(" (una medicion cada 5 s)");
 
   digitalWrite(PIN_LED, HIGH);     // el LED irradia la muestra
   delay(TIEMPO_LED_MS);
@@ -244,28 +262,28 @@ void iniciarMedicion() {
   transmitancia  = 0;
   numMediciones  = 0;
   sumaPromedios  = 0;
-  pulsosDetener  = 0;
+  pulsosBoton2   = 0;
   segMostrados   = -1;
   inicioVentana  = millis();
   estado = MIDIENDO;
 }
 
-// Paso C: una pasada de medicion. Acumula lecturas, revisa DETENER y,
+// Paso C: una pasada de medicion. Acumula lecturas, revisa el boton de pausa y,
 // al cumplirse los 5 s, cierra la medicion y registra su promedio.
 void medirMuestra() {
   // acumula una lectura
   sumaVentana += analogRead(PIN_SENSOR);
   cuentaVentana++;
 
-  // DETENER: pulsacion real si se mantiene ~16 ms seguidos
+  // PAUSA: pulsacion real si se mantiene ~16 ms seguidos
   if (digitalRead(PIN_BOTON2) == LOW) {
-    pulsosDetener++;
-    if (pulsosDetener >= 8) {
-      detenerMedicion();
+    pulsosBoton2++;
+    if (pulsosBoton2 >= 8) {
+      pausarMedicion();
       return;
     }
   } else {
-    pulsosDetener = 0;
+    pulsosBoton2 = 0;
   }
 
   delay(2);
@@ -282,6 +300,9 @@ void medirMuestra() {
       transmitancia = 0;   // no puede ser negativa (ruido)
     }
 
+    if (numMediciones < MAX_GUARDADAS) {
+      tMediciones[numMediciones] = transmitancia;
+    }
     numMediciones++;
     sumaPromedios += transmitancia;
 
@@ -332,7 +353,7 @@ void setup() {
   Wire.begin(PIN_SDA, PIN_SCL);
   u8g2.begin();
 
-  mostrarTexto("FOTOMETRO PORTATIL", "Ponga el blanco", "y presione MEDIR");
+  mostrarTexto("FOTOMETRO PORTATIL", "Ponga agua (blanco)", "y presione CAL (btn1)");
   estado = ESPERANDO;
 }
 
@@ -342,25 +363,24 @@ void setup() {
 // =====================================================================
 void loop() {
 
-  // 1. Esperando: el boton 1 inicia la calibracion de blanco
+  // 1. Sin calibrar: el boton 1 calibra el blanco
   if (estado == ESPERANDO) {
     if (botonPresionado(PIN_BOTON1)) {
       calibrarBlanco();
     }
   }
 
-  // 2. Blanco listo: el boton 1 empieza a medir la muestra
-  else if (estado == ESPERANDO_MUESTRA) {
-    if (botonPresionado(PIN_BOTON1)) {
+  // 2. Blanco listo o en pausa: boton 2 = PLAY, boton 1 = recalibrar
+  else if (estado == ESPERANDO_MUESTRA || estado == PAUSA) {
+    if (botonPresionado(PIN_BOTON2)) {
       iniciarMedicion();
     }
-    else if (botonPresionado(PIN_BOTON2)) {   // cancelar
-      estado = ESPERANDO;
-      mostrarTexto("Cancelado", "Ponga el blanco", "y presione MEDIR");
+    else if (botonPresionado(PIN_BOTON1)) {
+      calibrarBlanco();   // ojo: recalibrar con agua clara
     }
   }
 
-  // 3. Midiendo: una medicion cada 5 s hasta que se presione el boton 2
+  // 3. Midiendo: una medicion cada 5 s hasta que se apriete el boton 2 (pausa)
   else if (estado == MIDIENDO) {
     medirMuestra();
   }
