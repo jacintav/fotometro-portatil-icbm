@@ -23,7 +23,7 @@ U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/ U8X8_PIN_NONE, /* c
 // ---------- 3. Parametros de la medicion ----------
 const int NUM_LECTURAS          = 300;    // lecturas que se promedian en la calibracion
 const int TIEMPO_LED_MS         = 300;    // espera para que el LED se estabilice
-const int MIN_DIFERENCIA        = 5;      // diferencia minima blanco - oscuro (la senal actual es ~16 cuentas)
+const int MIN_DIFERENCIA        = 5;      // diferencia minima blanco - oscuro (si no, hay un problema)
 const int LIMITE_SATURACION     = 3500;   // cerca de este valor el ADC ya no es lineal
 const int PANTALLA_OFF_MS       = 1500;   // tiempo con la pantalla apagada al detener
 const int RESULTADO_MS          = 6000;   // tiempo que se muestra el promedio total al detener
